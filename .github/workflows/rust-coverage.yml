@@ -57,6 +57,8 @@ jobs:
   coverage:
     name: Code Coverage (llvm-cov)
     runs-on: ubuntu-latest
+    # Without a limit a hung job runs until GitHub ends it after six hours.
+    timeout-minutes: 60
     permissions:
       contents: write # push the badge JSON to the `badges` branch
     steps:

@@ -25,6 +25,8 @@ jobs:
   brief:
     name: PR Brief
     runs-on: ubuntu-latest
+    # Without a limit a hung job runs until GitHub ends it after six hours.
+    timeout-minutes: 60
     if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
     # Fork PRs are gated behind the 'fork-pr' environment (required reviewer),
     # so secrets are only used after a maintainer approves the run.

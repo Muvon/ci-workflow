@@ -19,7 +19,6 @@ const { name, version } = require('./package.json')
 
 const TARGETS = {
 	'darwin-arm64': 'aarch64-apple-darwin',
-	'darwin-x64': 'x86_64-apple-darwin',
 	'linux-arm64': 'aarch64-unknown-linux-musl',
 	'linux-x64': 'x86_64-unknown-linux-musl',
 	'win32-arm64': 'aarch64-pc-windows-msvc',
@@ -33,9 +32,20 @@ const dir = path.join(os.homedir(), '.cache', 'muvon', bin, version)
 const exe = path.join(dir, isWindows ? `${bin}.exe` : bin)
 
 async function install() {
-	const target = TARGETS[`${process.platform}-${process.arch}`]
+	let platform = `${process.platform}-${process.arch}`
+	// An x64 Node on an Apple Silicon Mac runs under Rosetta, which is usual after a move
+	// from an Intel Mac. The arm64 build is the one for that machine.
+	if (
+		platform === 'darwin-x64' &&
+		spawnSync('/usr/sbin/sysctl', ['-n', 'hw.optional.arm64'], { encoding: 'utf8' }).stdout.trim() === '1'
+	) {
+		platform = 'darwin-arm64'
+	}
+	const target = TARGETS[platform]
 	if (!target) {
-		throw new Error(`unsupported platform ${process.platform}-${process.arch}`)
+		const hint =
+			platform === 'darwin-x64' ? ' (Macs with an Intel processor are not supported; supported: Apple Silicon)' : ''
+		throw new Error(`unsupported platform ${platform}${hint}`)
 	}
 
 	const ext = isWindows ? 'zip' : 'tar.gz'

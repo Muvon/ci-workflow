@@ -42,6 +42,8 @@ jobs:
   release:
     name: Create Release
     runs-on: ubuntu-latest
+    # Without a limit a hung job runs until GitHub ends it after six hours.
+    timeout-minutes: 60
     outputs:
       version: ${{ steps.version.outputs.VERSION }}
       changelog: ${{ steps.changelog.outputs.CHANGELOG }}

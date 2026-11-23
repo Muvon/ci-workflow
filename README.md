@@ -4,6 +4,8 @@ Reusable GitHub Actions workflows for Muvon repos.
 
 Pin to `@master` — no versioning. Change behavior here, propagates to every repo.
 
+Every job stops after 60 minutes (IndexNow after 30). Without a limit a hung job runs until GitHub ends it after six hours, and a private repo pays for each of those minutes. A job in your own workflow file needs its own `timeout-minutes`.
+
 ## PR Brief (`brief.yml`)
 
 Generates PR briefs using [Octomind](https://octomind.run).

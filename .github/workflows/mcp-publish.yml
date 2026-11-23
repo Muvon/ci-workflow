@@ -17,6 +17,8 @@ jobs:
   publish:
     name: Publish to MCP Registry
     runs-on: ubuntu-latest
+    # Without a limit a hung job runs until GitHub ends it after six hours.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 

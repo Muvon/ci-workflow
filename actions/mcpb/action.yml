@@ -6,7 +6,7 @@ inputs:
     description: 'Release version (semver, without v prefix)'
     required: true
   target:
-    description: 'Rust target triple (e.g. x86_64-apple-darwin)'
+    description: 'Rust target triple (e.g. aarch64-apple-darwin)'
     required: true
   description:
     description: 'Server description for manifest.json'

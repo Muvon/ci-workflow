@@ -16,6 +16,8 @@ jobs:
   publish:
     name: Publish to npm
     runs-on: ubuntu-latest
+    # Without a limit a hung job runs until GitHub ends it after six hours.
+    timeout-minutes: 60
     steps:
       - name: Checkout project
         uses: actions/checkout@v4
