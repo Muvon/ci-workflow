@@ -6,7 +6,7 @@ on:
       role:
         type: string
         required: false
-        default: 'developer:brief'
+        default: 'developer'
       model:
         type: string
         required: false
@@ -50,9 +50,9 @@ jobs:
           AFTER_SHA: ${{ github.event.after }}
         run: |
           if [ "$EVENT_ACTION" = "synchronize" ]; then
-            PROMPT="Analyze changes from commit ${BEFORE_SHA} to ${AFTER_SHA} and provide a brief summary of incremental changes"
+            PROMPT="What changed between ${BEFORE_SHA} and ${AFTER_SHA} in this push? Give reviewers a concise summary of that diff only. Do not modify the repository."
           else
-            PROMPT="Compare branch '${HEAD_REF}' to '${BASE_REF}' and provide a brief summary of all changes"
+            PROMPT="What does this PR change relative to its base branch '${BASE_REF}'? Summarize the full PR diff from the merge base to '${HEAD_REF}' for reviewers. Keep it concise and do not modify the repository."
           fi
           {
             echo "value<<OCTOMIND_PROMPT_EOF"

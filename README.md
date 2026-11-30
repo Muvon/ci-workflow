@@ -15,7 +15,7 @@ Wraps [`muvon/octomind-action`](https://github.com/muvon/octomind-action) and:
 - Picks the prompt automatically based on the PR event action
   - `synchronize` → incremental diff between `before`/`after` SHAs
   - anything else (`opened`, `reopened`, `ready_for_review`, …) → full branch-vs-base
-- Defaults to `developer:brief` role, `ollama:glm-5.1` model, `full` comment mode
+- Defaults to `developer` role, `ollama:glm-5.1` model, `full` comment mode
 - Inherits provider API keys from caller secrets — no per-repo env wiring
 
 ### Usage
@@ -50,7 +50,6 @@ jobs:
     uses: muvon/ci-workflow/.github/workflows/brief.yml@master
     secrets: inherit
     with:
-      role: developer:brief
       model: openrouter:anthropic/claude-sonnet-4
       comment: compact
       max_cost: '2.00'
@@ -60,7 +59,7 @@ jobs:
 
 | Input     | Default              | Description                                |
 | --------- | -------------------- | ------------------------------------------ |
-| `role`    | `developer:brief`    | Octomind role                              |
+| `role`    | `developer`          | Octomind role                              |
 | `model`   | `ollama:glm-5.1`     | Model override                             |
 | `comment` | `full`               | PR comment mode: `full`, `compact`, `none` |
 | `max_cost` | `2.00`              | Positive session spending stop threshold in USD |
