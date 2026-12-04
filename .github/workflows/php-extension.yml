@@ -3,9 +3,13 @@ on:
   workflow_call:
     inputs:
       php-version:
-        description: 'Exact NTS source build (8.5.13 or 8.6.0), or the rolling 8.6 series'
+        description: 'Exact source build (8.5.13 or 8.6.0), or the rolling 8.6 series'
         type: string
         required: true
+      thread-safety:
+        description: 'PHP threading ABI: nts (default) or zts'
+        type: string
+        default: 'nts'
       swoole:
         description: 'Build Swoole 6.3.0 for PHP 8.5.13 and export SWOOLE_SO'
         type: boolean
@@ -22,6 +26,7 @@ jobs:
     timeout-minutes: 60
     env:
       VERSION: ${{ inputs.php-version }}
+      PHP_ABI: ${{ inputs.thread-safety }}
       CLANG_PATH: /usr/bin/clang-21
       LIBCLANG_PATH: /usr/lib/llvm-21/lib
     steps:
@@ -32,6 +37,10 @@ jobs:
         env:
           SWOOLE: ${{ inputs.swoole }}
         run: |
+          case "$PHP_ABI" in
+            nts|zts) ;;
+            *) echo "Unsupported PHP threading ABI: $PHP_ABI" >&2; exit 1 ;;
+          esac
           case "$VERSION" in
             8.5.13) sha=607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f ;;
             8.6.0)  sha=5f84beaa3d763aee1e4feed99bf54ec692c383b322e25626807b589238c3a087 ;;
@@ -45,6 +54,8 @@ jobs:
       - name: Install rolling PHP CLI, headers and Composer
         if: inputs.php-version == '8.6'
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        env:
+          phpts: ${{ inputs.thread-safety }}
         with:
           php-version: '8.6'
           coverage: none
@@ -58,16 +69,24 @@ jobs:
           tar -xf "php-$VERSION.tar.xz"
           cd "php-$VERSION"
           prefix="$RUNNER_TEMP/php"
-          ./configure --prefix="$prefix" --with-config-file-scan-dir="$prefix/conf.d" \
+          zts_flag=--disable-zts
+          if [[ "$PHP_ABI" == zts ]]; then zts_flag=--enable-zts; fi
+          ./configure "$zts_flag" --prefix="$prefix" --with-config-file-scan-dir="$prefix/conf.d" \
             --disable-all --disable-cgi --disable-phpdbg --enable-ctype --enable-tokenizer \
             --enable-phar --enable-filter --enable-dom --enable-xml --enable-xmlwriter \
             --enable-simplexml --with-libxml --with-openssl --with-zlib --with-iconv
           make -j"$(nproc)" && make install
           mkdir -p "$prefix/conf.d"
           echo "$prefix/bin" >> "$GITHUB_PATH"
-      - name: Verify PHP CLI and header versions
+      - name: Verify PHP CLI and header ABI
         run: |
-          actual=$(php -n -r 'if (PHP_ZTS) exit(1); echo PHP_VERSION;')
+          test "$(php -n -r 'echo PHP_ZTS ? "zts" : "nts";')" = "$PHP_ABI"
+          header="$(php-config --include-dir)/main/php_config.h"
+          test -r "$header"
+          header_abi=nts
+          if grep -Eq '^#define ZTS 1$' "$header"; then header_abi=zts; fi
+          test "$header_abi" = "$PHP_ABI"
+          actual=$(php -n -r 'echo PHP_VERSION;')
           test "$(php-config --version)" = "$actual"
           if [[ "$VERSION" == 8.6 ]]; then [[ "$actual" == 8.6.* ]]; else test "$actual" = "$VERSION"; fi
       - name: Build Swoole against the selected headers
@@ -89,6 +108,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: inputs.tag-module != '' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
         with:
-          name: native-extension-${{ inputs.php-version }}
+          name: native-extension-${{ inputs.php-version }}${{ inputs.thread-safety == 'zts' && '-zts' || '' }}
           path: ${{ runner.temp }}/release/*
           if-no-files-found: error

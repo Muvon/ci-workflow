@@ -137,10 +137,11 @@ jobs:
 
 ## PHP extension CI (`php-extension.yml`)
 
-Runs the caller’s `bash ci/check.sh` on Ubuntu 26.04 with a matching NTS PHP CLI
+Runs the caller’s `bash ci/check.sh` on Ubuntu 26.04 with a matching PHP CLI
 and headers, Composer and LLVM 21. Put the PHP matrix in the caller so its ABI
 coverage is explicit. Use `8.5.13` or `8.6.0` for checksum-pinned source builds,
-or `8.6` to track the latest patch via setup-php.
+or `8.6` to track the latest patch via setup-php. The optional `thread-safety`
+input defaults to `nts`; use `zts` for a separate thread-safe build.
 
 ```yaml
 jobs:
@@ -148,16 +149,18 @@ jobs:
     strategy:
       matrix:
         php: ['8.5.13', '8.6.0']
+        abi: [nts, zts]
     uses: Muvon/ci-workflow/.github/workflows/php-extension.yml@master
     with:
       php-version: ${{ matrix.php }}
+      thread-safety: ${{ matrix.abi }}
       swoole: ${{ matrix.php == '8.5.13' }} # optional: supplies SWOOLE_SO
 ```
 
 For tagged Ubuntu artifacts, pass `tag-module` (e.g. `target/release/liboctomind.so`).
 Only a non-deleted tag push runs the caller’s
 `sh ci/package-extension.sh MODULE ubuntu26.04 OUTPUT_DIR TAG` after checks and
-uploads its files as `native-extension-<php-version>`. No release is published;
+uploads its files as `native-extension-<php-version>` (NTS) or `native-extension-<php-version>-zts`. No release is published;
 portable builds and release permissions remain in the caller.
 
 ## Rust CI (`rust-ci.yml`)
