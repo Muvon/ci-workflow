@@ -1,0 +1,94 @@
+name: PHP extension CI
+on:
+  workflow_call:
+    inputs:
+      php-version:
+        description: 'Exact NTS source build (8.5.13 or 8.6.0), or the rolling 8.6 series'
+        type: string
+        required: true
+      swoole:
+        description: 'Build Swoole 6.3.0 for PHP 8.5.13 and export SWOOLE_SO'
+        type: boolean
+        default: false
+      tag-module:
+        description: 'Optional tested module path to package with ci/package-extension.sh on tag pushes'
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ inputs.php-version }}
+      CLANG_PATH: /usr/bin/clang-21
+      LIBCLANG_PATH: /usr/lib/llvm-21/lib
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select supported toolchain
+        env:
+          SWOOLE: ${{ inputs.swoole }}
+        run: |
+          case "$VERSION" in
+            8.5.13) sha=607602acaf0c3061818e9916ec44a058e8b3d43959a83862b9cd3ec7bf5b785f ;;
+            8.6.0)  sha=5f84beaa3d763aee1e4feed99bf54ec692c383b322e25626807b589238c3a087 ;;
+            8.6)    sha='' ;; # setup-php tracks the latest patch
+            *) echo "Unsupported PHP version: $VERSION" >&2; exit 1 ;;
+          esac
+          if [[ "$SWOOLE" == true && "$VERSION" != 8.5.13 ]]; then
+            echo 'Swoole 6.3.0 requires the PHP 8.5.13 CI target' >&2; exit 1
+          fi
+          echo "PHP_SOURCE_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Install rolling PHP CLI, headers and Composer
+        if: inputs.php-version == '8.6'
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: '8.6'
+          coverage: none
+          tools: composer:v2
+      - name: Build exact PHP CLI and headers
+        if: inputs.php-version != '8.6'
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLO "https://www.php.net/distributions/php-$VERSION.tar.xz"
+          echo "$PHP_SOURCE_SHA  php-$VERSION.tar.xz" | sha256sum -c -
+          tar -xf "php-$VERSION.tar.xz"
+          cd "php-$VERSION"
+          prefix="$RUNNER_TEMP/php"
+          ./configure --prefix="$prefix" --with-config-file-scan-dir="$prefix/conf.d" \
+            --disable-all --disable-cgi --disable-phpdbg --enable-ctype --enable-tokenizer \
+            --enable-phar --enable-filter --enable-dom --enable-xml --enable-xmlwriter \
+            --enable-simplexml --with-libxml --with-openssl --with-zlib --with-iconv
+          make -j"$(nproc)" && make install
+          mkdir -p "$prefix/conf.d"
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+      - name: Verify PHP CLI and header versions
+        run: |
+          actual=$(php -n -r 'if (PHP_ZTS) exit(1); echo PHP_VERSION;')
+          test "$(php-config --version)" = "$actual"
+          if [[ "$VERSION" == 8.6 ]]; then [[ "$actual" == 8.6.* ]]; else test "$actual" = "$VERSION"; fi
+      - name: Build Swoole against the selected headers
+        if: inputs.swoole
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo swoole.tgz https://pecl.php.net/get/swoole-6.3.0.tgz
+          echo "f7693b21db9a92dd8144e0e29a4872bd4544b3080b38e0c7381afde32354982f  swoole.tgz" | sha256sum -c -
+          tar -xf swoole.tgz && cd swoole-6.3.0
+          phpize && ./configure --with-php-config="$(command -v php-config)" && make -j"$(nproc)"
+          echo "SWOOLE_SO=$PWD/modules/swoole.so" >> "$GITHUB_ENV"
+      - name: Run extension checks
+        run: bash ci/check.sh
+      - name: Package the tested extension
+        if: inputs.tag-module != '' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+        env:
+          MODULE: ${{ inputs.tag-module }}
+        run: sh ci/package-extension.sh "$MODULE" ubuntu26.04 "$RUNNER_TEMP/release" "$GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v4
+        if: inputs.tag-module != '' && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+        with:
+          name: native-extension-${{ inputs.php-version }}
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
