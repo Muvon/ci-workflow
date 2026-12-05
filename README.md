@@ -6,6 +6,113 @@ Pin to `@master` — no versioning. Change behavior here, propagates to every re
 
 Every job stops after 60 minutes (IndexNow after 30). Without a limit a hung job runs until GitHub ends it after six hours, and a private repo pays for each of those minutes. A job in your own workflow file needs its own `timeout-minutes`.
 
+## What runs when
+
+A check does not have to run on every push. This table is the rule for Muvon repos; the
+sections below show the workflow lines that implement it.
+
+| Event                              | What runs                                                         |
+| ---------------------------------- | ----------------------------------------------------------------- |
+| Pull request                       | Format, lint, tests on one Linux runner                           |
+| Pull request merged or closed      | Nothing; the run only cancels the pull request's running jobs     |
+| Push to a branch, public repo      | The same, plus Windows and macOS tests                            |
+| Push to a branch, private repo     | The same as a pull request                                        |
+| Nightly schedule, private repo     | Windows and macOS tests, if the branch got commits that day       |
+| Weekly schedule, or a manual run   | Everything, plus beta and nightly toolchains and static musl builds |
+| Release tag, private repo          | Every test, Windows and macOS included; the release waits for it  |
+
+### Why the split
+
+Prices per minute on Muvon's GitHub bill for December 2026: Linux $0.006, Windows $0.010,
+macOS $0.062. Public repos do not pay for standard runners; private repos do, after the
+plan's included amount. GitHub rounds each job up to a whole minute.
+
+- In November 2026 the five test runners of `muvon/octomind` (Linux, Windows, macOS, beta,
+  nightly) took 53% of its 40,000 CI minutes, and its two musl builds 22%. Both ran on
+  every push.
+- In a private repo, Windows and macOS tests on every push took about two thirds of that
+  repo's Actions cost in the first five days of December 2026.
+
+### Where a new check goes
+
+Put a check on every push and pull request when an ordinary source edit can break it:
+format, lint, the test suite on Linux.
+
+Move a check to the schedule when all three hold:
+
+1. It rarely fails when the Linux tests pass: another operating system, a beta or nightly
+   toolchain, a static link.
+2. It costs more than the Linux tests: a Windows or macOS runner, or a build of 15 minutes
+   or more.
+3. Finding the failure a day or a week later is acceptable.
+
+A scheduled check must also run before a release: on the release tag, or with a manual run
+(`workflow_dispatch`) of the workflow.
+
+Use the nightly schedule for a private repo's Windows and macOS tests, and skip the run when
+the branch got no commits (the `nightly` job below). Use the weekly schedule for checks that
+drift with the outside world and not with the code: new compiler versions, the musl build.
+
+A check that depends on a few files runs when those files change:
+[`actions/changed-paths`](#changed-paths-actionschanged-paths).
+
+### Nightly tests that skip quiet days
+
+```yaml
+on:
+  push:
+    branches: [master]
+    tags: ['[0-9]+.[0-9]+.[0-9]+*']
+  schedule: [{ cron: '17 3 * * *' }]
+  workflow_dispatch:
+
+jobs:
+  nightly:
+    name: Commits in the last day
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      new_commits: ${{ steps.count.outputs.new_commits }}
+    steps:
+      - id: count
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # An hour more than the schedule's period: GitHub starts scheduled runs late.
+          since=$(date -u -d '25 hours ago' +%FT%TZ)
+          count=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&since=$since&per_page=1" --jq length)
+          [ "$count" -eq 0 ] || echo "new_commits=true" >> "$GITHUB_OUTPUT"
+
+  test-cross:
+    name: Test Suite (${{ matrix.os }})
+    needs: nightly
+    # `nightly` is skipped outside the schedule. A job whose need was skipped is skipped
+    # too unless its condition calls a status function, hence `!cancelled()`.
+    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || needs.nightly.outputs.new_commits == 'true') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        os: [windows-latest, macos-latest]
+```
+
+The per-push jobs of that workflow carry `if: github.event_name != 'schedule'`, so the
+schedule pays for the two runners only.
+
+### Rules for every workflow
+
+- **Cancel on merge.** Use the `on:` and `concurrency:` header from [Rust CI](#rust-ci-rust-ciyml),
+  and `if: github.event.action != 'closed'` on every job.
+- **Time limit on every job**, at least twice its longest run.
+- **No schedule on minute 0.** GitHub delays or drops runs scheduled at the start of an hour.
+- **One job, not several short ones, on a paid macOS or Windows runner.** Three one-minute
+  jobs are billed as three minutes plus three setups.
+- **Only a push saves a build cache.** A cache saved by a pull request is readable by that
+  pull request alone and counts against the repository's 10 GB limit.
+- **No cache for `bun install`.** In the one measurement found, restoring the cache took
+  longer than the install it saved ([govoel/voel#1666](https://github.com/govoel/voel/pull/1666)).
+
 ## PR Brief (`brief.yml`)
 
 Generates PR briefs using [Octomind](https://octomind.run).
@@ -189,7 +296,7 @@ on:
   pull_request:
     branches: [master, main, develop]
     types: [opened, synchronize, reopened, closed]
-  schedule: [{ cron: '0 4 * * 1' }]
+  schedule: [{ cron: '17 4 * * 1' }]
   workflow_dispatch:
 
 concurrency:
@@ -261,8 +368,9 @@ jobs:
 ```
 
 `matched` is also `'true'` when the changes cannot be listed: a `schedule` or
-`workflow_dispatch` run, the first push of a branch, or 300 or more changed files
-(the most GitHub's compare API lists). So a manual run before a release always
+`workflow_dispatch` run, the first push of a branch, a force push whose earlier commit
+GitHub cannot compare with, or 300 or more changed files (the most GitHub's compare
+API lists). So a manual run before a release always
 builds. The job needs `contents: read`.
 
 
@@ -464,7 +572,7 @@ on:
   pull_request:
     branches: [master, main, develop]
     types: [opened, synchronize, reopened, closed]
-  schedule: [{ cron: '0 4 * * 1' }]
+  schedule: [{ cron: '17 4 * * 1' }]
   workflow_dispatch:
 
 concurrency:

@@ -8,7 +8,7 @@ inputs:
 
 outputs:
   matched:
-    description: "'true' when a changed path matches. Also 'true' when the changes cannot be listed: no earlier commit to compare with (schedule, workflow_dispatch, first push of a branch) or more files than GitHub lists."
+    description: "'true' when a changed path matches. Also 'true' when the changes cannot be listed: no earlier commit to compare with (schedule, workflow_dispatch, first push of a branch), an earlier commit GitHub cannot compare with (a force push), or more files than GitHub lists."
     value: ${{ steps.match.outputs.matched }}
 
 runs:
@@ -29,11 +29,21 @@ runs:
         set -euo pipefail
         matched=true
         if [ -n "$BASE" ] && [ "$BASE" != "$NO_COMMIT" ]; then
-          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '.files[].filename')
-          count=$(grep -c . <<< "$files" || true)
-          echo "$count changed file(s) between $BASE and $HEAD"
-          if [ "$count" -lt "$LISTED_FILES_LIMIT" ] && ! grep -Eq "$PATTERN" <<< "$files"; then
-            matched=false
+          if files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '(.files // [])[].filename'); then
+            count=$(grep -c . <<< "$files" || true)
+            echo "$count changed file(s) between $BASE and $HEAD"
+            if [ "$count" -lt "$LISTED_FILES_LIMIT" ]; then
+              # grep exits 1 for no match and 2 for a pattern it cannot read.
+              status=0
+              grep -Eq "$PATTERN" <<< "$files" || status=$?
+              case "$status" in
+                0) ;;
+                1) matched=false ;;
+                *) echo "::error::invalid pattern: $PATTERN"; exit 1 ;;
+              esac
+            fi
+          else
+            echo "::warning::GitHub cannot compare $BASE with $HEAD, so the changes count as matching"
           fi
         fi
         echo "matched=$matched"
