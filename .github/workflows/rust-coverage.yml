@@ -88,7 +88,11 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
+      # Only a push saves the cache: one saved by a pull request is readable by that
+      # pull request alone and counts against the repository's 10 GB limit.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       # Project-specific setup (e.g. ONNX Runtime static lib) that must run
       # before the instrumented build. Runs with bash; GITHUB_ENV writes persist.

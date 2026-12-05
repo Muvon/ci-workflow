@@ -9,22 +9,22 @@ on:
         required: false
         default: '1.99.1'
       runner:
-        description: 'Runner for jobs that compile the crate (check/clippy/doc/coverage)'
+        description: 'Runner for jobs that compile the crate (clippy/doc/coverage)'
         type: string
         required: false
         default: 'ubuntu-latest'
       test-os:
-        description: 'JSON array of runners for the test matrix'
+        description: 'JSON array of runners for the test matrix; a pull request tests on the first one only'
         type: string
         required: false
         default: '["ubuntu-latest", "windows-latest", "macos-latest"]'
       test-includes:
-        description: 'JSON array of extra test matrix entries'
+        description: 'JSON array of extra test matrix entries; they run on schedule and workflow_dispatch only'
         type: string
         required: false
         default: '[{"os": "ubuntu-latest", "rust": "beta"}, {"os": "ubuntu-latest", "rust": "nightly"}]'
       feature-flags:
-        description: 'Feature flags for cargo check/clippy/doc (e.g. --all-features)'
+        description: 'Feature flags for cargo clippy/doc (e.g. --all-features)'
         type: string
         required: false
         default: ''
@@ -80,6 +80,12 @@ env:
 
 # Every job stops after 60 minutes. Without a limit a hung job runs until GitHub ends
 # it after six hours, and a private repository pays for each of those minutes.
+#
+# Only a push saves the Rust cache (`save-if`). A cache saved by a pull request can be
+# read by that pull request alone, and it counts against the repository's 10 GB limit,
+# where it pushes out the branch caches that every run restores.
+#
+# There is no `cargo check` job: clippy runs the same compiler checks and adds its lints.
 jobs:
   fmt:
     name: Rustfmt
@@ -107,34 +113,6 @@ jobs:
       - name: Run cargo fmt
         run: cargo fmt --all -- --check
 
-  check:
-    name: Check
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: ${{ inputs.toolchain }}
-
-      - name: Setup protoc
-        if: inputs.setup-protoc
-        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install tools
-        if: inputs.tools != ''
-        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2
-        with:
-          tool: ${{ inputs.tools }}
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-
-      - name: Run cargo check
-        run: cargo check --all-targets ${{ inputs.feature-flags }}
-
   clippy:
     name: Clippy
     runs-on: ${{ inputs.runner }}
@@ -160,6 +138,8 @@ jobs:
           tool: ${{ inputs.tools }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Run cargo clippy
         run: cargo clippy --all-targets ${{ inputs.feature-flags }} -- -D warnings
@@ -171,9 +151,13 @@ jobs:
     timeout-minutes: 60
     strategy:
       matrix:
-        os: ${{ fromJSON(inputs.test-os) }}
+        # A pull request tests on the first runner only. A push adds the other runners,
+        # where a private repository pays 1.7 times (Windows) and 10 times (macOS) the
+        # price of a Linux minute. The extra toolchains run when the caller's workflow
+        # is started by `schedule` or `workflow_dispatch`.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && format('["{0}"]', fromJSON(inputs.test-os)[0]) || inputs.test-os) }}
         rust: ['${{ inputs.toolchain }}']
-        include: ${{ fromJSON(inputs.test-includes) }}
+        include: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && inputs.test-includes || '[]') }}
     continue-on-error: ${{ matrix.rust == 'nightly' }}
     steps:
       - uses: actions/checkout@v4
@@ -197,6 +181,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           cache-on-failure: true
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Run tests
         shell: bash
@@ -227,6 +212,8 @@ jobs:
           tool: ${{ inputs.tools }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       - name: Check documentation
         run: cargo doc ${{ inputs.feature-flags }} --no-deps
@@ -244,8 +231,11 @@ jobs:
         with:
           toolchain: ${{ inputs.toolchain }}
 
+      # A prebuilt binary: `cargo install` compiled cargo-audit for 2.6 minutes in every run.
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        uses: taiki-e/install-action@68a389c788b2cd04016ce8c80ee23b80d2ab3d68 # v2
+        with:
+          tool: cargo-audit
 
       - name: Run security audit
         run: cargo audit
@@ -275,6 +265,8 @@ jobs:
           tool: ${{ inputs.tools }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
 
       # rust-cache includes ~/.cargo/bin, so this is a no-op when the same
       # tarpaulin version is already cached.

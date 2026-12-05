@@ -13,6 +13,7 @@ Generates PR briefs using [Octomind](https://octomind.run).
 Wraps [`muvon/octomind-action`](https://github.com/muvon/octomind-action) and:
 
 - Picks the prompt automatically based on the PR event action
+  - `closed` → no brief; the job is skipped
   - `synchronize` → incremental diff between `before`/`after` SHAs
   - anything else (`opened`, `reopened`, `ready_for_review`, …) → full branch-vs-base
 - Defaults to `developer` role, `ollama:glm-5.1` model, `full` comment mode
@@ -165,23 +166,52 @@ portable builds and release permissions remain in the caller.
 
 ## Rust CI (`rust-ci.yml`)
 
-Standard CI for Rust projects: `fmt`, `check`, `clippy`, `test` (Linux/Windows/macOS
-matrix + beta/nightly on Linux), `doc`, `security` (cargo-audit), `coverage`
-(tarpaulin + Codecov). Uses `Swatinem/rust-cache` and disables incremental
-compilation/debuginfo to keep runner disks small.
+Standard CI for Rust projects: `fmt`, `clippy`, `test`, `doc`, `security`
+(cargo-audit), `coverage` (tarpaulin + Codecov). Uses `Swatinem/rust-cache` and
+disables incremental compilation/debuginfo to keep runner disks small. There is no
+`cargo check` job: clippy runs the same compiler checks.
+
+What the `test` job runs depends on the event that started the caller's workflow:
+
+| Event                          | Runners               | Toolchains                  |
+| ------------------------------ | --------------------- | --------------------------- |
+| `pull_request`                 | first of `test-os`    | `toolchain`                 |
+| `push`                         | all of `test-os`      | `toolchain`                 |
+| `schedule`, `workflow_dispatch`| all of `test-os`      | `toolchain` + `test-includes` |
+
+Only a push saves the Rust cache. A cache saved by a pull request is readable by that
+pull request alone and counts against the repository's 10 GB limit.
 
 ```yaml
 # .github/workflows/ci.yml
 on:
   push: { branches: [master, main, develop] }
-  pull_request: { branches: [master, main, develop] }
+  pull_request:
+    branches: [master, main, develop]
+    types: [opened, synchronize, reopened, closed]
+  schedule: [{ cron: '0 4 * * 1' }]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rust:
+    if: github.event.action != 'closed'
     uses: muvon/ci-workflow/.github/workflows/rust-ci.yml@master
     with:
       feature-flags: '--all-features'
 ```
+
+The header does three things:
+
+- `closed` starts a run when a pull request is merged or closed. The run shares the
+  pull request's concurrency group, so it cancels the run still in progress. Every job
+  needs `if: github.event.action != 'closed'`, so the new run itself does nothing.
+- The group holds the pull request number, not `github.ref`, so each pull request,
+  each branch and each kind of event cancels only its own older runs.
+- `schedule` is what runs `test-includes` (beta and nightly) once a week.
 
 ### Inputs
 
@@ -189,12 +219,12 @@ jobs:
 | --------------- | ---------------------------------- | ----------------------------------------------------------------------- |
 | `toolchain`     | `1.99.1`                           | Rust toolchain version (bump here → propagates to all repos)             |
 | `runner`        | `ubuntu-latest`                    | Runner for jobs that compile the crate (e.g. `macos-15` for a macOS app) |
-| `feature-flags` | _(none)_                           | Flags for `cargo check`/`clippy`/`doc` (e.g. `--all-features`)           |
+| `feature-flags` | _(none)_                           | Flags for `cargo clippy`/`doc` (e.g. `--all-features`)                   |
 | `setup-protoc`  | `false`                            | Install protoc before building                                           |
 | `tools`         | _(none)_                           | Extra tools via `taiki-e/install-action` (e.g. `ripgrep,ast-grep`)       |
 | `test`          | `true`                             | Disable to keep a project-specific test job in the caller                |
-| `test-os`       | ubuntu + windows + macos           | JSON array of runners for the test matrix                                |
-| `test-includes` | beta + nightly on ubuntu           | JSON array of extra test matrix entries (`'[]'` to disable)              |
+| `test-os`       | ubuntu + windows + macos           | JSON array of runners for the test matrix; a pull request uses the first |
+| `test-includes` | beta + nightly on ubuntu           | Extra test matrix entries, run on `schedule` and `workflow_dispatch` only (`'[]'` to disable) |
 | `test-script`   | `cargo test --verbose`             | Shell script for the test step (bash on all platforms)                   |
 | `doc`           | `true`                             | Run `cargo doc` with `-D warnings`                                       |
 | `coverage`      | `true`                             | Run tarpaulin and upload to Codecov                                      |
@@ -202,6 +232,38 @@ jobs:
 | `style-check`   | `true`                             | Fail when `rustfmt.toml` differs from [Muvon/codestyle](https://github.com/Muvon/codestyle) `rust/rustfmt.toml` |
 
 `fmt` and `security` always run on `ubuntu-latest` — neither compiles the crate.
+
+## Changed Paths (`actions/changed-paths`)
+
+Tells whether the push or pull request changed a path that matches a regex. Use it to
+skip a job that depends on few files, such as a static musl build that only breaks
+when dependencies or build configuration change. A `paths` filter on the trigger
+cannot do this: it applies to the whole workflow.
+
+```yaml
+jobs:
+  musl-changes:
+    name: Musl build needed
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matched: ${{ steps.changed.outputs.matched }}
+    steps:
+      - id: changed
+        uses: muvon/ci-workflow/actions/changed-paths@master
+        with:
+          pattern: '^(Cargo\.(toml|lock)|build\.rs|\.cargo/.*|\.github/workflows/ci\.yml)$'
+
+  musl-build:
+    needs: musl-changes
+    if: needs.musl-changes.outputs.matched == 'true'
+```
+
+`matched` is also `'true'` when the changes cannot be listed: a `schedule` or
+`workflow_dispatch` run, the first push of a branch, or 300 or more changed files
+(the most GitHub's compare API lists). So a manual run before a release always
+builds. The job needs `contents: read`.
 
 
 ## Rust Coverage (`rust-coverage.yml`)
@@ -399,10 +461,19 @@ common release via `actions/upload-artifact`:
 # .github/workflows/ci.yml
 on:
   push: { branches: [master, main, develop] }
-  pull_request: { branches: [master, main, develop] }
+  pull_request:
+    branches: [master, main, develop]
+    types: [opened, synchronize, reopened, closed]
+  schedule: [{ cron: '0 4 * * 1' }]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   rust:
+    if: github.event.action != 'closed'
     uses: muvon/ci-workflow/.github/workflows/rust-ci.yml@master
   brief:
     uses: muvon/ci-workflow/.github/workflows/brief.yml@master

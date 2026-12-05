@@ -27,7 +27,9 @@ jobs:
     runs-on: ubuntu-latest
     # Without a limit a hung job runs until GitHub ends it after six hours.
     timeout-minutes: 60
-    if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+    # A caller that lists the `closed` type (to cancel the pull request's running jobs on
+    # merge) must not get a brief for the closed pull request.
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.action != 'closed'
     # Fork PRs are gated behind the 'fork-pr' environment (required reviewer),
     # so secrets are only used after a maintainer approves the run.
     # Same-repo PRs get an empty environment = no gate.

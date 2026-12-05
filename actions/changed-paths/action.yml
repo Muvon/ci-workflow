@@ -1,0 +1,40 @@
+name: 'Changed Paths'
+description: 'Tell whether a push or pull request changed a path matching a regex, so a job that depends on few files can be skipped'
+
+inputs:
+  pattern:
+    description: 'Extended regex matched against each changed path (e.g. ^(Cargo\.lock|build\.rs)$)'
+    required: true
+
+outputs:
+  matched:
+    description: "'true' when a changed path matches. Also 'true' when the changes cannot be listed: no earlier commit to compare with (schedule, workflow_dispatch, first push of a branch) or more files than GitHub lists."
+    value: ${{ steps.match.outputs.matched }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: match
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PATTERN: ${{ inputs.pattern }}
+        BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        # The first push of a branch has no earlier commit; GitHub sends this in its place.
+        NO_COMMIT: '0000000000000000000000000000000000000000'
+        # GitHub's compare API lists at most this many changed files.
+        LISTED_FILES_LIMIT: 300
+      run: |
+        set -euo pipefail
+        matched=true
+        if [ -n "$BASE" ] && [ "$BASE" != "$NO_COMMIT" ]; then
+          files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$HEAD" --jq '.files[].filename')
+          count=$(grep -c . <<< "$files" || true)
+          echo "$count changed file(s) between $BASE and $HEAD"
+          if [ "$count" -lt "$LISTED_FILES_LIMIT" ] && ! grep -Eq "$PATTERN" <<< "$files"; then
+            matched=false
+          fi
+        fi
+        echo "matched=$matched"
+        echo "matched=$matched" >> "$GITHUB_OUTPUT"
