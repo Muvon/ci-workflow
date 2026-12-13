@@ -48,7 +48,7 @@ jobs:
       version: ${{ steps.version.outputs.VERSION }}
       changelog: ${{ steps.changelog.outputs.CHANGELOG }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Resolve and validate version
         id: version
