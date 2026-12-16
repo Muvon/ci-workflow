@@ -4,10 +4,10 @@ on:
   workflow_call:
     inputs:
       toolchain:
-        description: 'Rust toolchain version'
+        description: 'Rust toolchain version; empty installs the version set in actions/rust-toolchain'
         type: string
         required: false
-        default: '1.99.1'
+        default: ''
       runner:
         description: 'Runner for jobs that compile the crate (clippy/doc/coverage)'
         type: string
@@ -94,7 +94,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: muvon/ci-workflow/actions/rust-toolchain@master
         with:
           toolchain: ${{ inputs.toolchain }}
           components: rustfmt
@@ -120,7 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: muvon/ci-workflow/actions/rust-toolchain@master
         with:
           toolchain: ${{ inputs.toolchain }}
           components: clippy
@@ -162,7 +162,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: muvon/ci-workflow/actions/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
 
@@ -195,7 +195,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: muvon/ci-workflow/actions/rust-toolchain@master
         with:
           toolchain: ${{ inputs.toolchain }}
 
@@ -227,7 +227,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: muvon/ci-workflow/actions/rust-toolchain@master
         with:
           toolchain: ${{ inputs.toolchain }}
 
@@ -248,7 +248,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: muvon/ci-workflow/actions/rust-toolchain@master
         with:
           toolchain: ${{ inputs.toolchain }}
 

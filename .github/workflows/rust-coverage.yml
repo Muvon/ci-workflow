@@ -4,10 +4,10 @@ on:
   workflow_call:
     inputs:
       toolchain:
-        description: 'Rust toolchain version'
+        description: 'Rust toolchain version; empty installs the version set in actions/rust-toolchain'
         type: string
         required: false
-        default: '1.99.1'
+        default: ''
       ignore-filename-regex:
         description: 'Files matching this regex are excluded from the report (test-only files)'
         type: string
@@ -64,7 +64,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: muvon/ci-workflow/actions/rust-toolchain@master
         with:
           toolchain: ${{ inputs.toolchain }}
           components: llvm-tools-preview

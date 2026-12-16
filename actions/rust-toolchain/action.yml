@@ -1,0 +1,37 @@
+name: 'Rust Toolchain'
+description: 'Install the Rust toolchain every Muvon repository builds with, so the version and the pinned installer change in one place'
+
+inputs:
+  toolchain:
+    description: 'Rust toolchain to install instead of the shared version (e.g. beta, nightly); empty installs the shared version'
+    required: false
+    default: ''
+  targets:
+    description: 'Comma-separated target triples to add'
+    required: false
+    default: ''
+  components:
+    description: 'Comma-separated components to add (e.g. clippy, rustfmt)'
+    required: false
+    default: ''
+
+outputs:
+  name:
+    description: "Rustup's name for the installed toolchain (e.g. 1.99.1)"
+    value: ${{ steps.install.outputs.name }}
+  cachekey:
+    description: 'A short hash of the rustc version, for cache keys'
+    value: ${{ steps.install.outputs.cachekey }}
+
+runs:
+  using: 'composite'
+  steps:
+    # The master branch of dtolnay/rust-toolchain needs the toolchain input; its
+    # per-version branches preset it. Pinning master keeps one installer for every version.
+    - id: install
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      with:
+        # The shared Rust version: change it here to move every Muvon repository.
+        toolchain: ${{ inputs.toolchain || '1.99.1' }}
+        targets: ${{ inputs.targets }}
+        components: ${{ inputs.components }}
