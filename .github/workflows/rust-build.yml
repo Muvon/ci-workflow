@@ -1,0 +1,228 @@
+name: Rust Build
+
+# Builds a Rust program for the five platforms Muvon releases on, each on a runner of its
+# own CPU. The Linux builds run in an Alpine container and are fully static.
+#
+# In a release it packs each build into an artifact `release-<target>`, which release.yml
+# attaches to the GitHub release:
+#   <program>-<version>-<target>.tar.gz (.zip on Windows), holding the program alone
+#   the same name plus .sha256, with `checksums`
+#   <program>-<version>-<target>.mcpb and <target>.sha256, if the repository has a server.json
+#
+# Without a version (a scheduled run on master) it only compiles, to refresh the dependency
+# cache that the next release restores, and skips even that when the cache is current.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Version to release (defaults to the pushed tag ref)'
+        type: string
+        required: false
+        default: ''
+      build-script:
+        description: 'Script to run instead of `cargo build --release`; it gets the target as its argument. To release more than one build of the program, it leaves each in variants/<archive name>/.'
+        type: string
+        required: false
+        default: ''
+      onnxruntime:
+        description: 'Link ONNX Runtime statically'
+        type: boolean
+        required: false
+        default: false
+      checksums:
+        description: 'Add a .sha256 file for each archive. Not in a repository with a server.json: release.yml reads each .sha256 as the hash of an .mcpb bundle.'
+        type: boolean
+        required: false
+        default: false
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150 # longest 67: octocode on macOS, November 2026
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-22.04-arm
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+          - target: aarch64-apple-darwin
+            os: macos-15
+    env:
+      PROGRAM: ${{ github.event.repository.name }}
+      TARGET: ${{ matrix.target }}
+      VERSION: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: rust
+        uses: $/actions/rust-toolchain
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Setup protoc
+        if: runner.os != 'Linux' # the Linux container installs its own
+        uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # This step and the next one write to the job's environment before the cache is
+      # restored. The image and the compiler flags are part of the cache's name, so a new
+      # value starts a new cache.
+      #
+      # The ONNX Runtime library is built on Alpine 3.22 and links against that release's
+      # C++ runtime, so its version and the image change together.
+      - name: Choose the Linux build image
+        if: runner.os == 'Linux'
+        run: echo "RUST_BUILD_IMAGE=rust:${{ steps.rust.outputs.name }}-alpine${{ inputs.onnxruntime && '3.22' || '3.23' }}" >> "$GITHUB_ENV"
+
+      - name: Set up ONNX Runtime
+        if: inputs.onnxruntime
+        shell: bash
+        run: |
+          case "$TARGET" in
+            *-linux-musl)
+              # Pyke, whose builds ort-sys downloads, has none for musl.
+              asset="onnxruntime-1.24.2-$TARGET.tar.gz"
+              base=https://github.com/Muvon/onnxruntime-builds/releases/download/v1.24.2
+              curl -fsSL --retry 3 -O "$base/$asset" -O "$base/$asset.sha256"
+              shasum -a 256 -c "$asset.sha256"
+              # The version is in the path so that a new one also replaces the library inside
+              # a restored build: ort-sys looks at the path only.
+              mkdir onnxruntime-1.24.2
+              tar -xzf "$asset" -C onnxruntime-1.24.2
+              echo "ORT_LIB_LOCATION=/workspace/onnxruntime-1.24.2" >> "$GITHUB_ENV"
+              # ONNX Runtime uses __cpu_features2 from libgcc, which a static musl link
+              # leaves out unless it is named.
+              echo "RUSTFLAGS=-C link-arg=-lgcc" >> "$GITHUB_ENV"
+              ;;
+            *-windows-msvc)
+              # Pyke's library uses the dynamic C runtime (/MD), Rust the static one (/MT),
+              # and mixing them fails the link. CXXFLAGS does the same for crates that ask
+              # for /MT themselves (esaxx-rs): the last flag wins.
+              echo "RUSTFLAGS=-C target-feature=-crt-static" >> "$GITHUB_ENV"
+              echo "CXXFLAGS=-MD" >> "$GITHUB_ENV"
+              ;;
+            *-apple-darwin)
+              # Pyke's library calls ___isPlatformVersionAtLeast, which is only in clang's
+              # own runtime library. rustc does not link that one.
+              echo "RUSTFLAGS=-C link-arg=$(xcrun clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a" >> "$GITHUB_ENV"
+              ;;
+          esac
+
+      # The arm64 Linux runner runs out of memory while it links these programs.
+      - name: Add 16 GB of swap
+        if: inputs.onnxruntime && matrix.target == 'aarch64-unknown-linux-musl'
+        run: |
+          existing=$(swapon --noheadings --show=NAME | head -1)
+          if [ -n "$existing" ]; then
+            sudo swapoff "$existing"
+            sudo rm -f "$existing"
+          fi
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+
+      - id: cache
+        uses: $/actions/rust-cache
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Build
+        if: env.VERSION != '' || steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          BUILD: ${{ inputs.build-script && format('sh {0}', inputs.build-script) || 'cargo build --release --target' }}
+          TOOLCHAIN: ${{ steps.rust.outputs.name }}-${{ matrix.target }}
+        run: |
+          if [ "$RUNNER_OS" != Linux ]; then
+            $BUILD "$TARGET"
+            exit
+          fi
+          # The container shares target/ and Cargo's downloads with the runner, so that both
+          # are cached. It runs as root and gives the files back at the end: with files the
+          # runner cannot change, the cache step would save an almost empty cache.
+          mkdir -p ~/.cargo/registry
+          docker run --rm \
+            -v "$PWD:/workspace" -w /workspace \
+            -v "$HOME/.cargo/registry:/usr/local/cargo/registry" \
+            -e TARGET -e BUILD -e RUSTFLAGS -e ORT_LIB_LOCATION \
+            -e RUSTUP_TOOLCHAIN="$TOOLCHAIN" \
+            -e RUNNER_IDS="$(id -u):$(id -g)" \
+            "$RUST_BUILD_IMAGE" sh -euc '
+              trap "chown -R $RUNNER_IDS . /usr/local/cargo/registry" EXIT
+              apk add --no-cache \
+                git perl bash musl-dev openssl-dev openssl-libs-static pkgconfig gcc g++ \
+                cmake make linux-headers python3 py3-pip patch protobuf-dev
+              rustup target add "$TARGET"
+              $BUILD "$TARGET"
+            '
+
+      - name: Pack
+        if: env.VERSION != ''
+        shell: bash
+        env:
+          CHECKSUMS: ${{ inputs.checksums }}
+        run: |
+          case "$TARGET" in
+            *-windows-*) file="$PROGRAM.exe" ;;
+            *) file="$PROGRAM" ;;
+          esac
+          if [ ! -d variants ]; then
+            mkdir -p "variants/$PROGRAM"
+            cp "target/$TARGET/release/$file" "variants/$PROGRAM/"
+          fi
+          mkdir dist
+          for dir in variants/*/; do
+            archive="$(basename "$dir")-$VERSION-$TARGET"
+            case "$TARGET" in
+              *-windows-*) (cd "$dir" && 7z a "../../dist/$archive.zip" "$file") ;;
+              *-linux-*) tar czf "dist/$archive.tar.gz" --owner=root:0 --group=root:0 -C "$dir" "$file" ;;
+              *) tar czf "dist/$archive.tar.gz" -C "$dir" "$file" ;;
+            esac
+          done
+          if [ "$CHECKSUMS" = true ]; then
+            cd dist
+            for archive in *; do
+              if command -v sha256sum >/dev/null; then
+                sha256sum "$archive" > "$archive.sha256"
+              else
+                shasum -a 256 "$archive" > "$archive.sha256"
+              fi
+            done
+          fi
+
+      - id: server
+        if: env.VERSION != '' && hashFiles('server.json') != ''
+        shell: bash
+        run: echo "description=$(jq -j .description server.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Create MCPB bundle
+        if: steps.server.outputs.description != ''
+        uses: $/actions/mcpb
+        with:
+          version: ${{ env.VERSION }}
+          target: ${{ matrix.target }}
+          description: ${{ steps.server.outputs.description }}
+          args: '["mcp"]'
+
+      - name: Upload
+        if: env.VERSION != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error

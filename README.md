@@ -4,7 +4,7 @@ Reusable GitHub Actions workflows for Muvon repos.
 
 Pin to `@master` — no versioning. Change behavior here, propagates to every repo.
 
-Every job stops after 60 minutes (IndexNow after 30). Without a limit a hung job runs until GitHub ends it after six hours, and a private repo pays for each of those minutes. A job in your own workflow file needs its own `timeout-minutes`.
+Every job stops after 60 minutes (IndexNow after 30, a release build after 150). Without a limit a hung job runs until GitHub ends it after six hours, and a private repo pays for each of those minutes. A job in your own workflow file needs its own `timeout-minutes`.
 
 ## What runs when
 
@@ -17,7 +17,7 @@ sections below show the workflow lines that implement it.
 | Pull request merged or closed      | Nothing; the run only cancels the pull request's running jobs     |
 | Push to a branch, public repo      | The same, plus Windows and macOS tests                            |
 | Push to a branch, private repo     | The same as a pull request                                        |
-| Nightly schedule, private repo     | Windows and macOS tests, if the branch got commits that day       |
+| Nightly schedule, private repo     | Windows and macOS tests, unless they already ran on that commit   |
 | Weekly schedule, or a manual run   | Everything, plus beta and nightly toolchains and static musl builds |
 | Release tag, private repo          | Every test, Windows and macOS included; the release waits for it  |
 
@@ -50,46 +50,51 @@ A scheduled check must also run before a release: on the release tag, or with a 
 (`workflow_dispatch`) of the workflow.
 
 Use the nightly schedule for a private repo's Windows and macOS tests, and skip the run when
-the branch got no commits (the `nightly` job below). Use the weekly schedule for checks that
+the commit was already tested (the `nightly` job below). Use the weekly schedule for checks that
 drift with the outside world and not with the code: new compiler versions, the musl build.
 
 A check that depends on a few files runs when those files change:
 [`actions/changed-paths`](#changed-paths-actionschanged-paths).
 
-### Nightly tests that skip quiet days
+### Nightly tests that skip tested commits
+
+A release has often tested the commit already. In December 2026 that was so for 8 of 12
+nightly runs of one private repo.
 
 ```yaml
 on:
   push:
     branches: [master]
-    tags: ['[0-9]+.[0-9]+.[0-9]+*']
   schedule: [{ cron: '17 3 * * *' }]
   workflow_dispatch:
+  workflow_call: # release.yml calls this workflow
+    inputs:
+      ref: { description: 'Commit to test', required: true, type: string }
 
 jobs:
   nightly:
-    name: Commits in the last day
+    name: Commit already tested
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      checks: read
     outputs:
-      new_commits: ${{ steps.count.outputs.new_commits }}
+      tested: ${{ steps.check.outputs.tested }}
     steps:
-      - id: count
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          # An hour more than the schedule's period: GitHub starts scheduled runs late.
-          since=$(date -u -d '25 hours ago' +%FT%TZ)
-          count=$(gh api "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&since=$since&per_page=1" --jq length)
-          [ "$count" -eq 0 ] || echo "new_commits=true" >> "$GITHUB_OUTPUT"
+      - id: check
+        uses: muvon/ci-workflow/actions/already-tested@master
+        with:
+          jobs: |
+            Test Suite (windows-latest)
+            Test Suite (macos-latest)
 
   test-cross:
     name: Test Suite (${{ matrix.os }})
     needs: nightly
     # `nightly` is skipped outside the schedule. A job whose need was skipped is skipped
     # too unless its condition calls a status function, hence `!cancelled()`.
-    if: ${{ !cancelled() && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || needs.nightly.outputs.new_commits == 'true') }}
+    if: ${{ !cancelled() && (inputs.ref != '' || github.event_name == 'workflow_dispatch' || needs.nightly.outputs.tested == 'false') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -98,7 +103,35 @@ jobs:
 ```
 
 The per-push jobs of that workflow carry `if: github.event_name != 'schedule'`, so the
-schedule pays for the two runners only.
+schedule pays for the two runners only. Every checkout carries `ref: ${{ inputs.ref }}`, and
+the concurrency group uses `inputs.ref || github.event.pull_request.number || github.ref`,
+so releases of different commits do not cancel each other's tests.
+
+Two details keep the check correct:
+
+- Put a time limit on the test step, below the job's. GitHub reports a job that hits its own
+  limit as cancelled, a cancelled job does not count, and the schedule would repeat it.
+- GitHub lists a job under the commit its run started from. A release that tests another
+  commit than `github.sha` must give these jobs another name.
+
+The release runs the same workflow and publishes only if it passes:
+
+```yaml
+# .github/workflows/release.yml, without the header and the jobs that build and publish
+jobs:
+  ci:
+    permissions:
+      contents: read # what the jobs of ci.yml ask for, skipped jobs included
+      checks: read
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ github.sha }}
+  publish:
+    needs: [ci, build]
+```
+
+Do not let a release job wait for a separate CI run: GitHub bills the waiting job too. In one
+private repo that was 657 Linux minutes in December 2026.
 
 ### Rules for every workflow
 
@@ -108,8 +141,8 @@ schedule pays for the two runners only.
 - **No schedule on minute 0.** GitHub delays or drops runs scheduled at the start of an hour.
 - **One job, not several short ones, on a paid macOS or Windows runner.** Three one-minute
   jobs are billed as three minutes plus three setups.
-- **Only a push saves a build cache.** A cache saved by a pull request is readable by that
-  pull request alone and counts against the repository's 10 GB limit.
+- **Cache a Rust build with [`actions/rust-cache`](#rust-cache-actionsrust-cache)**, not with
+  `actions/cache` or `Swatinem/rust-cache`. It holds the rules on who may save a cache.
 - **No cache for `bun install`.** In the one measurement found, restoring the cache took
   longer than the install it saved ([govoel/voel#1666](https://github.com/govoel/voel/pull/1666)).
 
@@ -274,8 +307,8 @@ portable builds and release permissions remain in the caller.
 ## Rust CI (`rust-ci.yml`)
 
 Standard CI for Rust projects: `fmt`, `clippy`, `test`, `doc`, `security`
-(cargo-audit), `coverage` (tarpaulin + Codecov). Uses `Swatinem/rust-cache` and
-disables incremental compilation/debuginfo to keep runner disks small. There is no
+(cargo-audit), `coverage` (tarpaulin + Codecov). Uses
+[`actions/rust-cache`](#rust-cache-actionsrust-cache) and disables incremental compilation/debuginfo to keep runner disks small. There is no
 `cargo check` job: clippy runs the same compiler checks.
 
 What the `test` job runs depends on the event that started the caller's workflow:
@@ -285,9 +318,6 @@ What the `test` job runs depends on the event that started the caller's workflow
 | `pull_request`                 | first of `test-os`    | `toolchain`                 |
 | `push`                         | all of `test-os`      | `toolchain`                 |
 | `schedule`, `workflow_dispatch`| all of `test-os`      | `toolchain` + `test-includes` |
-
-Only a push saves the Rust cache. A cache saved by a pull request is readable by that
-pull request alone and counts against the repository's 10 GB limit.
 
 ```yaml
 # .github/workflows/ci.yml
@@ -374,6 +404,120 @@ API lists). So a manual run before a release always
 builds. The job needs `contents: read`.
 
 
+## Rust Cache (`actions/rust-cache`)
+
+Restores Cargo downloads and compiled dependencies, and saves them at the end of the job.
+It wraps `Swatinem/rust-cache` and adds the rules every Muvon repo follows:
+
+- Only `master` saves. A cache saved by a tag or a pull request can be read by that tag or
+  pull request alone, and it counts against the repository's 10 GB limit.
+- A failed or cancelled job saves nothing. Its cache could miss dependencies, and GitHub
+  never replaces a cache under the same name.
+- A cache made with other dependencies is restored too, and Cargo compiles what changed.
+  Newer versions of `Swatinem/rust-cache` first delete everything older than a week, so the
+  action stays on 2.9.2.
+
+```yaml
+      - uses: muvon/ci-workflow/actions/rust-cache@master
+        with:
+          key: clippy
+```
+
+Put the step after the toolchain and after anything that sets compiler flags for the whole
+job. Give different work different keys. The system, the Rust version and the flags are part
+of the cache's name already.
+
+| Input | Default      | Description                                         |
+| ----- | ------------ | --------------------------------------------------- |
+| `key` | _(required)_ | Name of the cache; jobs with the same name share it |
+
+| Output      | Description                                                 |
+| ----------- | ----------------------------------------------------------- |
+| `cache-hit` | `true` when the cache was made with the same dependencies |
+
+Do not restore a cache in a job that builds a signed release: anything an earlier job left in
+the cache would be signed with it.
+
+## Already Tested (`actions/already-tested`)
+
+Tells a scheduled run whether its jobs already ran on the current commit, in any workflow
+run. See [Nightly tests that skip tested commits](#nightly-tests-that-skip-tested-commits).
+The job needs `permissions: checks: read`.
+
+| Input  | Default      | Description                                          |
+| ------ | ------------ | ---------------------------------------------------- |
+| `jobs` | _(required)_ | Job names, one per line, as the run page shows them  |
+
+| Output   | Description                                                                 |
+| -------- | --------------------------------------------------------------------------- |
+| `tested` | `true` when every one of the jobs passed or failed on the commit |
+
+## Rust Build (`rust-build.yml`)
+
+Builds a program for a release, for Linux x86_64 and arm64 (static musl builds in Alpine),
+Windows x86_64 and arm64, and macOS arm64. Each build becomes an artifact
+`release-<target>` with these files:
+
+- `<program>-<version>-<target>.tar.gz`, or `.zip` on Windows. The program is the only file
+  in it, and it has the name of the repository.
+- The same name plus `.sha256`, with `checksums`.
+- `<program>-<version>-<target>.mcpb` and `<target>.sha256`, when the repository has a
+  `server.json`. The release workflow writes the MCP registry entry from them.
+
+```yaml
+# .github/workflows/release.yml
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+*']
+  workflow_dispatch:
+    inputs:
+      tag: { description: 'Tag to release', required: true, type: string }
+
+jobs:
+  build:
+    uses: muvon/ci-workflow/.github/workflows/rust-build.yml@master
+    with:
+      tag: ${{ inputs.tag }}
+
+  release:
+    needs: build
+    uses: muvon/ci-workflow/.github/workflows/release.yml@master
+    secrets: inherit
+    with:
+      tag: ${{ inputs.tag }}
+      artifacts: 'release-*'
+      draft: false
+```
+
+A release restores a build cache if `master` has one. A tag cannot save it for the next tag,
+so a second workflow does, with the same inputs except `tag`:
+
+```yaml
+# .github/workflows/release-cache.yml
+on:
+  schedule: [{ cron: '23 2 * * 1,4' }] # GitHub deletes a cache not read for seven days
+  workflow_dispatch:
+
+jobs:
+  build:
+    uses: muvon/ci-workflow/.github/workflows/rust-build.yml@master
+```
+
+Add it to a public repository that releases often and spends much of the build on
+dependencies: `octohub` and `octofs` have it. It is not worth it where releases are rare, or
+where the five caches (up to 1 GB each) do not fit in the repository's 10 GB next to the
+test caches. Keep it out of `release.yml`: GitHub disables a scheduled workflow after 60
+days without activity in the repository, and a tag would then start no release.
+
+### Inputs
+
+| Input          | Default        | Description                                                                 |
+| -------------- | -------------- | --------------------------------------------------------------------------- |
+| `tag`          | pushed tag ref | Version in the file names (set explicitly for `workflow_dispatch`)          |
+| `build-script` | _(none)_       | Script to run instead of `cargo build --release`; it gets the target. To release more than one build, it leaves each in `variants/<archive name>/` |
+| `onnxruntime`  | `false`        | Link ONNX Runtime statically                                                |
+| `checksums`    | `false`        | Add a `.sha256` file for each archive. Not in a repository with a `server.json`: the release workflow reads each `.sha256` as the hash of an `.mcpb` bundle |
+
 ## Rust Coverage (`rust-coverage.yml`)
 
 Source-based coverage via `cargo-llvm-cov` — more accurate than tarpaulin and
@@ -414,7 +558,8 @@ above); pass `badge: false` for read-only tokens. Reference setup:
 ## Rust Publish (`rust-publish.yml`)
 
 Publishes a crate to crates.io: validates the tag matches `Cargo.toml` version,
-skips if already published, dry-runs, then publishes. Crate name is read from
+skips if already published, then publishes. Cargo compiles the packed crate before it
+uploads it, so a crate that does not build is not published. Crate name is read from
 `Cargo.toml` — nothing project-specific to configure.
 
 Requires the `CARGO_REGISTRY_TOKEN` secret (`secrets: inherit` with an org-level
@@ -561,9 +706,9 @@ Reference setups: `muvon/vext-web` (prerendered), `muvon/cointrapper-web` (SSR).
 
 ## Shipping a Rust project
 
-The full pattern — CI on every push/PR, release on tag. Project-specific jobs
-(binary builds, docker, etc.) stay in the project and hand artifacts to the
-common release via `actions/upload-artifact`:
+The full pattern — CI on every push/PR, release on tag. A program is built by
+[`rust-build.yml`](#rust-build-rust-buildyml); project-specific jobs (docker, homebrew, etc.)
+stay in the project:
 
 ```yaml
 # .github/workflows/ci.yml
@@ -598,20 +743,28 @@ on:
       tag: { description: 'Tag to release', required: true, type: string }
 
 jobs:
+  build: # not for a library
+    uses: muvon/ci-workflow/.github/workflows/rust-build.yml@master
+    with:
+      tag: ${{ inputs.tag }}
+
   publish-crate:
+    needs: build
     uses: muvon/ci-workflow/.github/workflows/rust-publish.yml@master
     secrets: inherit
     with:
       tag: ${{ inputs.tag }}
 
   release:
-    needs: publish-crate
+    needs: [build, publish-crate]
     uses: muvon/ci-workflow/.github/workflows/release.yml@master
     with:
       tag: ${{ inputs.tag }}
+      artifacts: 'release-*' # not for a library
       draft: false
 ```
 
 Keep `CHANGELOG.md` updated per version (`## [X.Y.Z]` headings) — the release
 body comes from it. Reference setups: `muvon/octolib` (library, simple),
-`muvon/octomind` (binary matrix builds, docker, homebrew).
+`muvon/octohub` (program for five platforms), `muvon/octomind` (several builds per
+platform, docker, homebrew).

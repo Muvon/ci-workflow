@@ -1,0 +1,34 @@
+name: 'Already Tested'
+description: 'Tell whether jobs already ran on the current commit, so a scheduled run does not pay for them again'
+
+inputs:
+  jobs:
+    description: 'Job names, one per line, as the run page shows them'
+    required: true
+
+outputs:
+  tested:
+    description: "'true' when every one of the jobs passed or failed on this commit. A cancelled or skipped job does not count, and GitHub reports a job that hit its own time limit as cancelled."
+    value: ${{ steps.check.outputs.tested }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: check
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        JOBS: ${{ inputs.jobs }}
+      run: |
+        # The check runs of a commit are the jobs of every run on it: a push, a release tag,
+        # an earlier schedule. A job of a called workflow is listed as "<caller> / <job>".
+        finished=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?status=completed&per_page=100" \
+          --jq '.check_runs[] | select(.conclusion | IN("success", "failure")) | .name | split(" / ") | last')
+        tested=true
+        while IFS= read -r job; do
+          if [ -n "$job" ] && ! grep -Fxq -- "$job" <<<"$finished"; then
+            echo "not run on $GITHUB_SHA yet: $job"
+            tested=false
+          fi
+        done <<<"$JOBS"
+        echo "tested=$tested" >> "$GITHUB_OUTPUT"

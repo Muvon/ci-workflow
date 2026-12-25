@@ -81,10 +81,6 @@ env:
 # Every job stops after 60 minutes. Without a limit a hung job runs until GitHub ends
 # it after six hours, and a private repository pays for each of those minutes.
 #
-# Only a push saves the Rust cache (`save-if`). A cache saved by a pull request can be
-# read by that pull request alone, and it counts against the repository's 10 GB limit,
-# where it pushes out the branch caches that every run restores.
-#
 # There is no `cargo check` job: clippy runs the same compiler checks and adds its lints.
 jobs:
   fmt:
@@ -94,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: muvon/ci-workflow/actions/rust-toolchain@master
+      - uses: $/actions/rust-toolchain
         with:
           toolchain: ${{ inputs.toolchain }}
           components: rustfmt
@@ -120,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: muvon/ci-workflow/actions/rust-toolchain@master
+      - uses: $/actions/rust-toolchain
         with:
           toolchain: ${{ inputs.toolchain }}
           components: clippy
@@ -137,9 +133,9 @@ jobs:
         with:
           tool: ${{ inputs.tools }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: $/actions/rust-cache
         with:
-          save-if: ${{ github.event_name == 'push' }}
+          key: clippy
 
       - name: Run cargo clippy
         run: cargo clippy --all-targets ${{ inputs.feature-flags }} -- -D warnings
@@ -162,7 +158,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: muvon/ci-workflow/actions/rust-toolchain@master
+      - uses: $/actions/rust-toolchain
         with:
           toolchain: ${{ matrix.rust }}
 
@@ -178,10 +174,10 @@ jobs:
         with:
           tool: ${{ inputs.tools }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: $/actions/rust-cache
+        if: matrix.rust == inputs.toolchain # beta and nightly change every week, so a cache would not match
         with:
-          cache-on-failure: true
-          save-if: ${{ github.event_name == 'push' }}
+          key: test
 
       - name: Run tests
         shell: bash
@@ -195,7 +191,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: muvon/ci-workflow/actions/rust-toolchain@master
+      - uses: $/actions/rust-toolchain
         with:
           toolchain: ${{ inputs.toolchain }}
 
@@ -211,9 +207,9 @@ jobs:
         with:
           tool: ${{ inputs.tools }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: $/actions/rust-cache
         with:
-          save-if: ${{ github.event_name == 'push' }}
+          key: doc
 
       - name: Check documentation
         run: cargo doc ${{ inputs.feature-flags }} --no-deps
@@ -227,7 +223,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: muvon/ci-workflow/actions/rust-toolchain@master
+      - uses: $/actions/rust-toolchain
         with:
           toolchain: ${{ inputs.toolchain }}
 
@@ -248,7 +244,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: muvon/ci-workflow/actions/rust-toolchain@master
+      - uses: $/actions/rust-toolchain
         with:
           toolchain: ${{ inputs.toolchain }}
 
@@ -264,9 +260,9 @@ jobs:
         with:
           tool: ${{ inputs.tools }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: $/actions/rust-cache
         with:
-          save-if: ${{ github.event_name == 'push' }}
+          key: tarpaulin
 
       # rust-cache includes ~/.cargo/bin, so this is a no-op when the same
       # tarpaulin version is already cached.

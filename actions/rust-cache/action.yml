@@ -1,0 +1,39 @@
+name: 'Rust Cache'
+description: 'Restore Cargo downloads and compiled dependencies. Muvon repositories cache Rust builds with this action, so the rules below change in one place.'
+
+inputs:
+  key:
+    description: 'Name of the cache. Jobs with the same name share it when the system, the Rust version and the compiler flags match, so give different work different names (e.g. clippy, release-aarch64-apple-darwin).'
+    required: true
+
+outputs:
+  cache-hit:
+    description: "'true' when the restored cache was made with the same dependencies; anything else means an older cache or none"
+    value: ${{ steps.cache.outputs.cache-hit }}
+
+runs:
+  using: 'composite'
+  steps:
+    # Call this action from a workflow, never from another composite action: the save at the
+    # end of the job can then read the wrong inputs (actions/runner#2030).
+    #
+    # A failed or cancelled job saves nothing, which is rust-cache's default. Its cache
+    # could miss dependencies, and a cache is never replaced under the same name.
+    #
+    # Not the newest version, on purpose: since 2.9.3, restoring a cache made with other
+    # dependencies deletes whatever is older than a week, so a change of one crate compiles
+    # nearly all of them again (Swatinem/rust-cache#408).
+    - id: cache
+      uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      with:
+        shared-key: ${{ inputs.key }}
+        # A cache saved by a tag or a pull request can be read by that tag or pull request
+        # alone, and it counts against the repository's 10 GB limit, where it pushes out
+        # the master caches that every run restores.
+        save-if: ${{ github.ref == 'refs/heads/master' }}
+        # ort-sys downloads ONNX Runtime to these directories, outside target/, and only
+        # once. Restoring target/ without them fails the link.
+        cache-directories: |
+          ~/.cache/ort.pyke.io
+          ~/Library/Caches/ort.pyke.io
+          ~/AppData/Local/ort.pyke.io
