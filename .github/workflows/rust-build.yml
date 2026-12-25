@@ -156,10 +156,13 @@ jobs:
           # are cached. It runs as root and gives the files back at the end: with files the
           # runner cannot change, the cache step would save an almost empty cache.
           mkdir -p ~/.cargo/registry
+          # protobuf-dev installs the headers of zlib without a static library. With
+          # LIBZ_SYS_STATIC the libz-sys crate compiles its own copy instead of linking that.
           docker run --rm \
             -v "$PWD:/workspace" -w /workspace \
             -v "$HOME/.cargo/registry:/usr/local/cargo/registry" \
             -e TARGET -e BUILD -e RUSTFLAGS -e ORT_LIB_LOCATION \
+            -e LIBZ_SYS_STATIC=1 \
             -e RUSTUP_TOOLCHAIN="$TOOLCHAIN" \
             -e RUNNER_IDS="$(id -u):$(id -g)" \
             "$RUST_BUILD_IMAGE" sh -euc '
